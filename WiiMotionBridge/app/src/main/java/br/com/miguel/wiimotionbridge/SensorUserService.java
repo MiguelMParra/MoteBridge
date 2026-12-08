@@ -37,6 +37,11 @@ public class SensorUserService extends ISensorService.Stub {
     private static final float ACCEL_MIN_RATIO = 0.72f;
     private static final float ACCEL_MAX_RATIO = 1.28f;
 
+    // Test mode: convert angular velocity directly into the right-stick axes.
+    private static final float ANALOG_GAIN = 10.0f;
+    private static final int ANALOG_CENTER = 2048;
+    private static final int ANALOG_MAX = 4095;
+
     private static final Pattern EVENT_PATH = Pattern.compile("(/dev/input/event\\d+)");
     private static final Pattern NAME_LINE = Pattern.compile("name:\\s*\"([^\"]+)\"");
     private static final Pattern GYRO_EVENT = Pattern.compile(
@@ -78,6 +83,8 @@ public class SensorUserService extends ISensorService.Stub {
     private float filteredWx, filteredWy, filteredWz;
     private volatile float qW = 1f, qX, qY, qZ;
     private volatile int sequence;
+    private volatile int analogX = ANALOG_CENTER;
+    private volatile int analogY = ANALOG_CENTER;
 
     public SensorUserService() { super(); }
 
@@ -103,8 +110,9 @@ public class SensorUserService extends ISensorService.Stub {
         qW = 1f;
         qX = qY = qZ = 0f;
         sequence = 0;
+        analogX = analogY = ANALOG_CENTER;
         calibrationStartNs = SystemClock.elapsedRealtimeNanos();
-        status = "Procurando MotionPlus e acelerometro";
+        status = "TESTE ANALOGICO: procurando MotionPlus e acelerometro";
 
         discoveryThread = new Thread(this::discoverAndStartReaders, "WiiMotion-Discovery");
         discoveryThread.start();
@@ -316,8 +324,7 @@ public class SensorUserService extends ISensorService.Stub {
         biasRy = (float) (sumRy / countRy);
         biasRz = (float) (sumRz / countRz);
         calibrated = true;
-        status = gravityCalibrated ? "Calibrado; gyro + acelerometro ativos" :
-                "Giroscopio calibrado; aguardando referencia do acelerometro";
+        status = "TESTE ANALOGICO ativo; RX=mira horizontal, RZ=mira vertical";
     }
 
     private void sendOrientation() {
@@ -330,7 +337,7 @@ public class SensorUserService extends ISensorService.Stub {
                 float dt = (nowNs - lastNs) / 1_000_000_000f;
                 lastNs = nowNs;
                 if (calibrated && dt > 0f && dt <= MAX_DT) {
-                    updateOrientation(dt);
+                    updateAnalogStick();
                     writePacket(packet, destination, socket);
                 }
                 Thread.sleep(SEND_INTERVAL_MS);
@@ -340,6 +347,29 @@ public class SensorUserService extends ISensorService.Stub {
         } catch (Exception e) {
             if (running) status = "Erro UDP: " + e.getMessage();
         }
+    }
+
+    /**
+     * TEST MODE: use gyro angular velocity as a virtual right analog stick.
+     * Horizontal = yaw (RX); vertical = pitch (RZ). Roll is ignored.
+     * The stick returns to center whenever the controller stops rotating.
+     */
+    private synchronized void updateAnalogStick() {
+        float rawPitch = (rz - biasRz) / GYRO_UNITS_PER_DPS;
+        float rawYaw = (rx - biasRx) / GYRO_UNITS_PER_DPS;
+
+        // Reuse the low-pass filter to reduce small sensor fluctuations.
+        // filteredWy stores pitch speed and filteredWz stores yaw speed.
+        float alpha = SEND_INTERVAL_MS / (GYRO_FILTER_TAU * 1000f + SEND_INTERVAL_MS);
+        filteredWy += (rawPitch - filteredWy) * alpha;
+        filteredWz += (rawYaw - filteredWz) * alpha;
+
+        float pitch = deadZone(filteredWy);
+        float yaw = deadZone(filteredWz);
+
+        analogX = Math.round(clamp(ANALOG_CENTER + yaw * ANALOG_GAIN, 0f, ANALOG_MAX));
+        // Invert pitch so tilting the tip upward initially moves the stick upward.
+        analogY = Math.round(clamp(ANALOG_CENTER - pitch * ANALOG_GAIN, 0f, ANALOG_MAX));
     }
 
     private synchronized void updateOrientation(float dt) {
@@ -456,11 +486,10 @@ public class SensorUserService extends ISensorService.Stub {
         packet.putInt(MAGIC_KBQ1);
         packet.putShort((short) (sequence++ & 0xFFFF));
         packet.putShort((short) 0);
-        packet.putShort((short) 2048);
-        packet.putShort((short) 2048);
-        synchronized (this) {
-            packet.putFloat(qW); packet.putFloat(qX); packet.putFloat(qY); packet.putFloat(qZ);
-        }
+        packet.putShort((short) analogX);
+        packet.putShort((short) analogY);
+        // Keep orientation fixed: this test sends movement only through the analog axes.
+        packet.putFloat(1f); packet.putFloat(0f); packet.putFloat(0f); packet.putFloat(0f);
         while (packet.position() < 45) packet.put((byte) 0);
         packet.put((byte) 0); // right hand
         socket.send(new DatagramPacket(packet.array(), PACKET_SIZE, destination, TARGET_PORT));
