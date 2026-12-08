@@ -1,0 +1,20 @@
+WiiMotion Bridge — teste de leitura MotionPlus (versão corrigida)
+
+Objetivo desta versão:
+- solicitar permissão do Shizuku;
+- iniciar um Shizuku UserService, executado com identidade shell;
+- ler /dev/input/event15 com getevent;
+- mostrar RX, RY e RZ na tela.
+
+Esta versão ainda NÃO calcula orientação 3D e NÃO envia pacotes UDP ao StormVR.
+
+Compilação pelo GitHub Actions:
+1. Envie o conteúdo desta pasta para a pasta WiiMotionBridge do repositório.
+2. Mantenha o workflow em .github/workflows/build-apk.yml.
+3. Execute o workflow pela aba Actions.
+4. Baixe o artefato WiiMotion-Bridge-debug e extraia app-debug.apk.
+
+Requisitos no celular:
+- Android 8 ou superior;
+- Shizuku ativo e autorizado para este aplicativo;
+- Wii Remote reconhecido em /dev/input/event15.
